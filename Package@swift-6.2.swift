@@ -62,19 +62,9 @@ let package = Package(
                     name: "NemoTextProcessing",
                     condition: .when(platforms: [.macOS, .iOS, .macCatalyst], traits: ["NemoTextProcessing"])
                 ),
-                .target(name: "LuxTtsG2pResources", condition: .when(traits: ["TTS"])),
             ],
             path: "Sources/FluidAudio",
             exclude: ["ASR/Parakeet/Unified/benchmark.md"]
-        ),
-        // Separate target so the ~1 MB G2P bundle drops out with the `TTS` trait.
-        .target(
-            name: "LuxTtsG2pResources",
-            path: "Sources/LuxTtsG2pResources",
-            resources: [
-                // Keep .process: .copy of a Resources-named directory breaks Apple code signing on iOS.
-                .process("Resources")
-            ]
         ),
         // Byte-exact NeMo text normalization (FST engine, all 7 languages).
         // Prebuilt xcframework from FluidInference/text-processing-rs v0.3.4

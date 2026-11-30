@@ -213,6 +213,14 @@ actor G2PModel {
         try loadIfNeeded()
     }
 
+    /// Releases loaded CoreML G2P models and vocabulary tables from memory.
+    func cleanup() {
+        encoder = nil
+        decoder = nil
+        graphemeToId = nil
+        idToPhoneme = nil
+    }
+
     // MARK: - Private
 
     private func loadIfNeeded() throws {

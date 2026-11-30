@@ -79,6 +79,7 @@ public struct LuxTtsG2p: Sendable {
 
     /// Load the bundled lexicon + aux tables.
     public init() throws {
+        #if canImport(LuxTtsG2pResources)
         guard
             let lexiconURL = LuxTtsG2pResources.bundle.url(
                 forResource: "luxtts_en_us_lexicon.tsv", withExtension: "zz"),
@@ -88,6 +89,9 @@ public struct LuxTtsG2p: Sendable {
             throw LuxTtsError.tokenizerFailed("bundled G2P resources missing")
         }
         try self.init(lexiconURL: lexiconURL, auxURL: auxURL)
+        #else
+        throw LuxTtsError.tokenizerFailed("bundled LuxTTS G2P resources excluded")
+        #endif
     }
 
     init(lexiconURL: URL, auxURL: URL) throws {

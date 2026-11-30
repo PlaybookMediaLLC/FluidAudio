@@ -198,6 +198,7 @@ enum KokoroAneV3Assets {
     /// source package whose compiled bundle already exists are skipped.
     private static func ensureFile(
         _ relative: String, root: URL,
+        offlineOnly: Bool = false,
         fetch: () async throws -> Data, matches: (Data) -> Bool
     ) async throws {
         try Task.checkCancellation()
@@ -205,6 +206,9 @@ enum KokoroAneV3Assets {
         let target = root.appendingPathComponent(relative)
         if let cached = try? Data(contentsOf: target, options: .mappedIfSafe), matches(cached) {
             return
+        }
+        if offlineOnly {
+            throw KokoroAneError.downloadFailed("Offline-only mode: missing or unverified local asset '\(relative)'")
         }
         let bytes = try await fetch()
         guard matches(bytes) else {
@@ -310,7 +314,7 @@ enum KokoroAneV3Assets {
     /// An ``earlierRevisions`` cache is adopted first (``adoptEarlierRelease(directory:)``).
     static func ensure(
         variant: KokoroAneVariant, directory: URL?, fastVocoder: Bool, foldedGenerator: Bool = false,
-        fp32Vocoder: Bool = false
+        fp32Vocoder: Bool = false, offlineOnly: Bool = false
     ) async throws -> URL {
         let assets = assetVariant(variant)
         try adoptEarlierRelease(directory: directory)
@@ -320,6 +324,9 @@ enum KokoroAneV3Assets {
         let expectedHash = manifestHash(assets)
         var data = (try? Data(contentsOf: manifestURL)) ?? Data()
         if SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() != expectedHash {
+            if offlineOnly {
+                throw KokoroAneError.downloadFailed("Offline-only mode: missing or unverified v3 manifest.json")
+            }
             data = try await fetch("\(prefix(assets))/manifest.json", revision: revision)
         }
         guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == expectedHash else {
@@ -333,23 +340,26 @@ enum KokoroAneV3Assets {
         else { throw KokoroAneError.downloadFailed("Unexpected v3 checkpoint dependencies") }
         for file in try selectedFiles(manifest, fastVocoder: fastVocoder, foldedGenerator: foldedGenerator) {
             try await ensureFile(
-                file.path, root: root,
+                file.path, root: root, offlineOnly: offlineOnly,
                 fetch: { try await fetch("\(prefix(assets))/\(file.path)", revision: revision) },
                 matches: { matches($0, file: file) })
         }
-        for file in try await baseIndex(manifest: manifest, root: root) {
+        for file in try await baseIndex(manifest: manifest, root: root, offlineOnly: offlineOnly) {
             try await ensureFile(
                 "base/" + String(file.path.dropFirst(manifest.base.directory.count + 1)), root: root,
+                offlineOnly: offlineOnly,
                 fetch: { try await fetch(file.path, revision: baseRevision) },
                 matches: { matches($0, treeFile: file) })
         }
         if fp32Vocoder {
             let index = try await pinnedIndex(
                 directory: manifest.base.directory, revision: vocoderFloat32Revision,
-                prefixes: [vocoderFloat32Prefix(manifest)], cache: "vocoder-v2-index-v3.json", root: root)
+                prefixes: [vocoderFloat32Prefix(manifest)], cache: "vocoder-v2-index-v3.json", root: root,
+                offlineOnly: offlineOnly)
             for file in index {
                 try await ensureFile(
                     "base/" + String(file.path.dropFirst(manifest.base.directory.count + 1)), root: root,
+                    offlineOnly: offlineOnly,
                     fetch: { try await fetch(file.path, revision: vocoderFloat32Revision) },
                     matches: { matches($0, treeFile: file) })
             }
@@ -361,6 +371,9 @@ enum KokoroAneV3Assets {
             let vocab = root.appendingPathComponent(file.path)
             let cached = (try? Data(contentsOf: vocab)) ?? Data()
             if !matches(cached, file: file) {
+                if offlineOnly {
+                    throw KokoroAneError.downloadFailed("Offline-only mode: missing or unverified English vocab.json")
+                }
                 let bytes = try await fetch("ANE/vocab.json", revision: baseRevision)
                 guard matches(bytes, file: file) else {
                     throw KokoroAneError.downloadFailed("Invalid English vocab checksum")
@@ -369,7 +382,7 @@ enum KokoroAneV3Assets {
             }
         }
 
-        _ = try await ensureVoice(variant.defaultVoice, variant: variant, root: root)
+        _ = try await ensureVoice(variant.defaultVoice, variant: variant, root: root, offlineOnly: offlineOnly)
         try data.write(to: manifestURL, options: .atomic)
         return root
     }
@@ -405,22 +418,27 @@ enum KokoroAneV3Assets {
         "\(manifest.base.directory)/KokoroVocoder_v2.mlmodelc/"
     }
 
-    private static func baseIndex(manifest: Manifest, root: URL) async throws -> [TreeFile] {
+    private static func baseIndex(
+        manifest: Manifest, root: URL, offlineOnly: Bool = false
+    ) async throws -> [TreeFile] {
         try await pinnedIndex(
             directory: manifest.base.directory, revision: baseRevision, prefixes: basePackagePrefixes(manifest),
-            cache: "base-index-v3.json", root: root)
+            cache: "base-index-v3.json", root: root, offlineOnly: offlineOnly)
     }
 
     /// The files under `prefixes` in the repository tree of `directory` at `revision`, listed once and
     /// kept in `<root>/<cache>`; throws when a prefix lacks the files its bundle kind needs.
     private static func pinnedIndex(
-        directory: String, revision: String, prefixes: [String], cache cacheName: String, root: URL
+        directory: String, revision: String, prefixes: [String], cache cacheName: String, root: URL,
+        offlineOnly: Bool = false
     ) async throws -> [TreeFile] {
         let cache = root.appendingPathComponent(cacheName)
         let all: [TreeFile]
         if let data = try? Data(contentsOf: cache), let cached = try? JSONDecoder().decode([TreeFile].self, from: data)
         {
             all = cached
+        } else if offlineOnly {
+            throw KokoroAneError.downloadFailed("Offline-only mode: missing local asset index '\(cacheName)'")
         } else {
             var items: [TreeFile] = []
             var next: URL? = try ModelRegistry.apiModels(
@@ -508,12 +526,17 @@ enum KokoroAneV3Assets {
         }
     }
 
-    static func ensureVoice(_ voice: String, variant: KokoroAneVariant, root: URL) async throws -> URL {
+    static func ensureVoice(
+        _ voice: String, variant: KokoroAneVariant, root: URL, offlineOnly: Bool = false
+    ) async throws -> URL {
         try validateVoice(voice, variant: variant)
         let bundled = root.appendingPathComponent("\(voice).bin")
         if let bytes = try? Data(contentsOf: bundled), validVoiceData(bytes) { return bundled }
         let local = root.appendingPathComponent("voices/\(voice).bin")
         if let bytes = try? Data(contentsOf: local), validVoiceData(bytes) { return local }
+        if offlineOnly {
+            throw KokoroAneError.downloadFailed("Offline-only mode: missing local voice pack '\(voice)'")
+        }
         let folder: String
         switch variant {
         case .english, .spanish, .french: folder = "ANE"
@@ -537,5 +560,15 @@ enum KokoroAneV3Assets {
         try data.write(to: local, options: .atomic)
         return local
     }
+}
+
+/// Public pinned asset constants for lockstep offline pack managers.
+public enum KokoroAneV3AssetPins: Sendable {
+    public static let repository = KokoroAneV3Assets.repository
+    public static let revision = KokoroAneV3Assets.revision
+    public static let baseRevision = KokoroAneV3Assets.baseRevision
+    public static let vocoderFloat32Revision = KokoroAneV3Assets.vocoderFloat32Revision
+    public static let englishManifestSHA256 = KokoroAneV3Assets.manifestHash(.english)
+    public static let englishVocabSHA256 = "8d65b0188b77eafc60751dac42bbac7ab5f5685074af44db91d1877b42dc1d7c"
 }
 #endif

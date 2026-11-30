@@ -81,7 +81,8 @@ public actor KokoroAneManager {
         modelStore: KokoroAneModelStore? = nil,
         version: KokoroAneVersion = .legacy,
         vocoderPrecision: KokoroAneVocoderPrecision = .automatic,
-        foldedGenerator: Bool = true
+        foldedGenerator: Bool = true,
+        offlineOnly: Bool = false
     ) {
         self.variant = variant
         self.defaultVoice = defaultVoice ?? variant.defaultVoice
@@ -89,7 +90,8 @@ public actor KokoroAneManager {
             modelStore
             ?? KokoroAneModelStore(
                 directory: directory, computeUnits: computeUnits, variant: variant, version: version,
-                vocoderPrecision: vocoderPrecision, foldedGenerator: foldedGenerator)
+                vocoderPrecision: vocoderPrecision, foldedGenerator: foldedGenerator,
+                offlineOnly: offlineOnly)
         self.store = store
         self.englishG2P = G2PModel.shared(directory: store.directory)
     }
@@ -318,21 +320,33 @@ public actor KokoroAneManager {
     /// next to the CoreML chain, or the default TTS cache when none was given.
     public func prepareEnglishFrontend() async throws {
         guard !englishFrontendReady else { return }
-        // G2PModel.loadIfNeeded only reads from disk (it never downloads),
-        // so fetch the assets explicitly before warming the in-process model.
-        try await KokoroAneResourceDownloader.ensureG2PAssets(directory: store.directory)
+        if !store.offlineOnly {
+            // G2PModel.loadIfNeeded only reads from disk (it never downloads),
+            // so fetch the assets explicitly before warming the in-process model.
+            try await KokoroAneResourceDownloader.ensureG2PAssets(directory: store.directory)
+        }
         try await englishG2P.ensureModelsAvailable()
-        // Best-effort pre-fetch of the Misaki lexicon cache (weak
-        // function-word forms, issue #691). Missing lexicon degrades
-        // to the BART-G2P-only path rather than failing.
-        _ = await KokoroAneResourceDownloader.ensureEnglishLexicon(directory: store.directory)
+        if !store.offlineOnly {
+            // Best-effort pre-fetch of the Misaki lexicon cache (weak
+            // function-word forms, issue #691). Missing lexicon degrades
+            // to the BART-G2P-only path rather than failing.
+            _ = await KokoroAneResourceDownloader.ensureEnglishLexicon(directory: store.directory)
+        }
         englishFrontendReady = true
     }
 
-    /// Drop loaded mlmodelcs + voice packs. The store reloads on next call.
+    /// Returns the loaded token vocabulary map for validating custom IPA scalars.
+    public func vocabularyMap() async throws -> [Character: Int32] {
+        try await store.loadIfNeeded()
+        return try await store.vocabulary().map
+    }
+
+    /// Drop loaded mlmodelcs + voice packs + English G2P models. The store reloads on next call.
     public func cleanup() async {
         await store.cleanup()
+        await englishG2P.cleanup()
         englishPhonemizer = nil
+        englishFrontendReady = false
     }
 
     // MARK: - Synthesis
@@ -764,7 +778,14 @@ public actor KokoroAneManager {
             punctuation = Set(
                 vocab.map.keys.filter { !$0.isLetter && !$0.isNumber && !$0.isWhitespace })
 
-            if let kokoroDir = await KokoroAneResourceDownloader.ensureEnglishLexicon(directory: store.directory) {
+            let kokoroDir: URL?
+            if store.offlineOnly {
+                let candidate = try englishG2P.kokoroDirectory()
+                kokoroDir = FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
+            } else {
+                kokoroDir = await KokoroAneResourceDownloader.ensureEnglishLexicon(directory: store.directory)
+            }
+            if let kokoroDir {
                 let allowedTokens = Set(vocab.map.keys.map(String.init))
                 try await englishLexiconCache.ensureLoaded(
                     kokoroDirectory: kokoroDir, allowedTokens: allowedTokens)

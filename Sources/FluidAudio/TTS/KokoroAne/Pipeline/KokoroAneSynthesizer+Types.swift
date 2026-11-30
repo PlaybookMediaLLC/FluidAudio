@@ -134,7 +134,7 @@ public struct KokoroAneSynthesisResult: Sendable {
     /// hop, so a first frame below `burstCeiling` (-40 dBFS) is dropped whenever
     /// the second is silent; a first frame at or above it is speech and is kept,
     /// whatever follows.
-    func droppingLeadingSilence(threshold: Float = 1e-3, burstCeiling: Float = 1e-2) -> KokoroAneSynthesisResult {
+    public func droppingLeadingSilence(threshold: Float = 1e-3, burstCeiling: Float = 1e-2) -> KokoroAneSynthesisResult {
         guard acousticFrames > 0, samples.count % acousticFrames == 0, let bos = predictedDurations.first else {
             return self
         }

@@ -216,6 +216,7 @@ public actor KokoroAneModelStore {
     /// Models root every asset of this store resolves under (`nil` = the
     /// default TTS cache root).
     public nonisolated let directory: URL?
+    public nonisolated let offlineOnly: Bool
     private let computeUnits: KokoroAneComputeUnits
     private let variant: KokoroAneVariant
     private let vocoderPrecision: KokoroAneVocoderPrecision
@@ -241,10 +242,12 @@ public actor KokoroAneModelStore {
         variant: KokoroAneVariant = .english,
         version: KokoroAneVersion = .legacy,
         vocoderPrecision: KokoroAneVocoderPrecision = .automatic,
-        foldedGenerator: Bool = true
+        foldedGenerator: Bool = true,
+        offlineOnly: Bool = false
     ) {
         self.version = version
         self.directory = directory
+        self.offlineOnly = offlineOnly
         self.computeUnits = computeUnits
         self.variant = variant
         self.vocoderPrecision = vocoderPrecision
@@ -301,9 +304,10 @@ public actor KokoroAneModelStore {
             let root = try await KokoroAneV3Assets.ensure(
                 variant: variant, directory: directory,
                 fastVocoder: KokoroAneV3Pipeline.usesFastVocoder(computeUnits), foldedGenerator: usesFolded,
-                fp32Vocoder: fetchesFloat32)
+                fp32Vocoder: fetchesFloat32, offlineOnly: offlineOnly)
             let loadedVocab = try KokoroAneVocab.load(from: root.appendingPathComponent("vocab.json"))
-            let voiceURL = try await KokoroAneV3Assets.ensureVoice(variant.defaultVoice, variant: variant, root: root)
+            let voiceURL = try await KokoroAneV3Assets.ensureVoice(
+                variant.defaultVoice, variant: variant, root: root, offlineOnly: offlineOnly)
             let defaultPack = try KokoroAneVoicePack.load(from: voiceURL)
             let pipeline = try KokoroAneV3Pipeline(
                 baseDirectory: root.appendingPathComponent("base"),
@@ -545,6 +549,7 @@ public actor KokoroAneModelStore {
         let computeUnits = computeUnits
         let variant = variant
         let directory = directory
+        let offlineOnly = offlineOnly
         let logger = logger
         return Task.detached(priority: .userInitiated) {
             let start = Date()
@@ -562,7 +567,8 @@ public actor KokoroAneModelStore {
                     "v3 base Albert failed to load (\(error.localizedDescription)); re-checking the pinned assets")
                 _ = try await KokoroAneV3Assets.ensure(
                     variant: variant, directory: directory,
-                    fastVocoder: KokoroAneV3Pipeline.usesFastVocoder(computeUnits))
+                    fastVocoder: KokoroAneV3Pipeline.usesFastVocoder(computeUnits),
+                    offlineOnly: offlineOnly)
                 try Task.checkCancellation()
                 return try KokoroAneV3Pipeline.openBaseAlbert(baseDirectory: baseDirectory, computeUnits: computeUnits)
             }
@@ -677,7 +683,8 @@ public actor KokoroAneModelStore {
         }
         let url: URL
         if version == .v3 {
-            url = try await KokoroAneV3Assets.ensureVoice(voice, variant: variant, root: repoDir)
+            url = try await KokoroAneV3Assets.ensureVoice(
+                voice, variant: variant, root: repoDir, offlineOnly: offlineOnly)
         } else {
             url = try await KokoroAneResourceDownloader.ensureVoicePack(
                 voice, repoDirectory: repoDir, variant: variant)
